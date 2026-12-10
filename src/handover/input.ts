@@ -1,6 +1,7 @@
 import type { Transition } from '../catalog/transition.js';
 import { readDate } from '../catalog/calendar.js';
 import type { Window } from '../journey/display.js';
+import { allScopes, type Bulletin, type RecallBulletin, type ReplaceBulletin } from '../bulletin/bulletin.js';
 import { boundedInt, day, fail, limits, readable, token, type Edition, type Mark, type Service } from '../wire/types.js';
 import type { ReceiptRequest } from './receipt.js';
 
@@ -145,3 +146,95 @@ export function readTransition(value: unknown): Transition {
     afterDay: date(item.afterDay),
   };
 }
+
+function readScope(value: unknown): readonly string[] | typeof allScopes {
+  if (value === allScopes) {
+    return allScopes;
+  }
+  if (!Array.isArray(value) || value.length < 1 || value.length > 24) {
+    fail('invalid', 'scope 需要是 1 至 24 个展台名称或通配符 *');
+  }
+  const seen = new Set<string>();
+  const scope = value.map(entry => {
+    const booth = readable(entry, '展台名称', 96);
+    if (seen.has(booth)) {
+      fail('invalid', '撤回范围中的展台重复');
+    }
+    seen.add(booth);
+    return booth;
+  });
+  return scope;
+}
+
+function readBulletinTarget(value: unknown): { issuer: string; number: number } {
+  const item = object(value, ['issuer', 'number']);
+  return {
+    issuer: token(item.issuer, '发布单位'),
+    number: boundedInt(item.number, 1, 0xffffffff, '目标版次'),
+  };
+}
+
+export function readRecallRequest(value: unknown): Omit<RecallBulletin, 'kind'> {
+  const item = object(value, ['eventId', 'target', 'scope', 'targetDigest']);
+  return {
+    eventId: token(item.eventId, '公告事件编号'),
+    target: readBulletinTarget(item.target),
+    scope: readScope(item.scope),
+    targetDigest: readDigest(item.targetDigest),
+  };
+}
+
+export function readReplaceRequest(value: unknown): Omit<ReplaceBulletin, 'kind' | 'edition' | 'editionDigest'> & { editionPath: string } {
+  const item = object(value, ['eventId', 'target', 'scope', 'respondsTo', 'recalledDigest', 'editionPath']);
+  return {
+    eventId: token(item.eventId, '公告事件编号'),
+    target: readBulletinTarget(item.target),
+    scope: readScope(item.scope),
+    respondsTo: token(item.respondsTo, '对应撤回事件编号'),
+    recalledDigest: readDigest(item.recalledDigest),
+    editionPath: readable(item.editionPath, '替换展册路径', 4096),
+  };
+}
+
+export function readDigest(value: unknown): string {
+  if (typeof value !== 'string' || !/^[0-9a-f]{64}$/.test(value)) {
+    fail('invalid', '摘要应为 64 位小写十六进制 SHA-256');
+  }
+  return value;
+}
+
+export interface HandoverCommand {
+  readonly eventId: string;
+  readonly booth: string;
+  readonly day: number;
+  readonly request: ReceiptRequest;
+}
+
+export function readHandoverCommand(value: unknown): HandoverCommand {
+  const item = object(value, ['eventId', 'booth', 'day', 'request']);
+  return {
+    eventId: token(item.eventId, '交接事件编号'),
+    booth: readable(item.booth, '领用展台', 96),
+    day: date(item.day),
+    request: readReceiptRequest(item.request),
+  };
+}
+
+export interface StatusQuery {
+  readonly issuer: string;
+  readonly number: number;
+  readonly booth: string;
+  readonly asOf?: number;
+}
+
+export function readStatusQuery(value: unknown): StatusQuery {
+  const item = object(value, ['issuer', 'number', 'booth'], ['asOf']);
+  return {
+    issuer: token(item.issuer, '发布单位'),
+    number: boundedInt(item.number, 1, 0xffffffff, '版次'),
+    booth: readable(item.booth, '展台名称', 96),
+    ...(item.asOf === undefined ? {} : { asOf: boundedInt(item.asOf, 0, limits.dateMax, '交接时点') }),
+  };
+}
+
+export type { Bulletin };
